@@ -1,3 +1,4 @@
+import { getSubmittedCards } from '@/lib/submittedCards';
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import prisma from '@/lib/prisma';
@@ -44,23 +45,9 @@ export async function GET(
                         submissions: {
                             include: {
                                 card: { select: { id: true, imageUrl: true } },
-                                player: {
-                                    include: {
-                                        user: { select: { id: true, username: true } },
-                                    },
-                                },
-                            },
-                            orderBy: { createdAt: 'asc' }, // Consistent order - no shuffle
-                        },
-                        votes: {
-                            include: {
-                                player: {
-                                    include: {
-                                        user: { select: { id: true, username: true } },
-                                    },
-                                },
                             },
                         },
+                        votes: true,
                     },
                 },
             },
@@ -98,55 +85,7 @@ export async function GET(
             };
         });
 
-        // Get submitted cards with voter info (only during voting/results)
-        let submittedCards: {
-            id: string;
-            imageUrl: string;
-            submitterId: string;
-            votes: { playerId: string; color: string; initial: string; username: string }[];
-        }[] = [];
-
-        if (currentRound && ['VOTING', 'RESULTS'].includes(currentRound.phase)) {
-            // Sort by cardId for consistent ordering
-            const sortedSubmissions = [...currentRound.submissions].sort((a, b) =>
-                a.cardId.localeCompare(b.cardId)
-            );
-
-            console.log(`[GET Game] Found ${sortedSubmissions.length} submissions for round ${currentRound.id}`);
-            console.log(`[GET Game] Submissions:`, sortedSubmissions.map(s => ({
-                cardId: s.cardId,
-                playerId: s.playerId,
-                hasCard: !!s.card,
-                imageUrl: s.card?.imageUrl?.substring(0, 50)
-            })));
-
-            const crypto = require('crypto');
-            submittedCards = sortedSubmissions
-                .filter(s => s.card && s.card.imageUrl) // Filter out any submissions without valid card data
-                .map((s) => {
-                    // Find votes for this card
-                    const cardVotes = currentRound.votes
-                        .filter((v: any) => v.cardId === s.cardId)
-                        .map((v: any) => ({
-                            playerId: v.playerId,
-                            ...playerColorMap[v.playerId],
-                        }));
-
-                    return {
-                        id: s.cardId,
-                        imageUrl: s.card.imageUrl,
-                        submitterId: s.playerId,
-                        votes: cardVotes,
-                    };
-                })
-                .sort((a, b) => {
-                    const hashA = crypto.createHash('md5').update(a.id + currentRound.id).digest('hex');
-                    const hashB = crypto.createHash('md5').update(b.id + currentRound.id).digest('hex');
-                    return hashA.localeCompare(hashB);
-                });
-
-            console.log(`[GET Game] Returning ${submittedCards.length} cards to client`);
-        }
+        const submittedCards = getSubmittedCards(currentRound, playerColorMap);
 
         // Check if current user has submitted/voted
         const mySubmission = currentRound?.submissions.find(

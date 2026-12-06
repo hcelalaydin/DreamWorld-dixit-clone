@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { generateToken } from '@/lib/auth';
+import { generateToken, getCurrentUser } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 
 // POST - Quick guest login (no password required)
@@ -18,56 +18,22 @@ export async function POST(request: NextRequest) {
 
         const cleanUsername = username.trim().substring(0, 20); // Max 20 chars
 
-        // Check if username exists
-        let user = await prisma.user.findUnique({
-            where: { username: cleanUsername },
-        });
-
-        if (user) {
-            // If it's a guest user, allow login
-            if (user.isGuest) {
-                // Generate token for existing guest
-                const token = generateToken({
-                    userId: user.id,
-                    username: user.username,
-                    role: user.role,
-                });
-
-                const response = NextResponse.json({
-                    success: true,
-                    user: {
-                        id: user.id,
-                        username: user.username,
-                        role: user.role,
-                    },
-                });
-
-                response.cookies.set('auth_token', token, {
-                    httpOnly: true,
-                    secure: process.env.NODE_ENV === 'production',
-                    sameSite: 'lax',
-                    maxAge: 60 * 60 * 24 * 7, // 7 days for guests
-                    path: '/',
-                });
-
-                return response;
-            } else {
-                // Regular user - need password
-                return NextResponse.json(
-                    { success: false, error: 'This username requires a password. Use login page.' },
-                    { status: 400 }
-                );
-            }
+        const existing = await prisma.user.findUnique({ where: { username: cleanUsername } });
+        if (existing && !existing.isGuest) {
+            return NextResponse.json(
+                { success: false, error: 'This username requires a password. Use login page.' },
+                { status: 400 }
+            );
+        }
+        if (existing && (await getCurrentUser())?.id !== existing.id) {
+            return NextResponse.json(
+                { success: false, error: 'Guest name already taken. Choose another name.' },
+                { status: 409 }
+            );
         }
 
-        // Create new guest user
-        user = await prisma.user.create({
-            data: {
-                username: cleanUsername,
-                password: '', // No password for guests
-                role: 'PLAYER',
-                isGuest: true,
-            },
+        const user = existing ?? await prisma.user.create({
+            data: { username: cleanUsername, password: '', role: 'PLAYER', isGuest: true },
         });
 
         // Generate token

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useUserStore } from '@/stores/userStore';
 import ProtectedRoute from '@/components/ProtectedRoute';
@@ -107,35 +107,43 @@ export default function GamePage({ params }: { params: { code: string } }) {
     const [selectedCard, setSelectedCard] = useState<string | null>(null);
     const [clue, setClue] = useState('');
     const [submitting, setSubmitting] = useState(false);
-    const [errorCount, setErrorCount] = useState(0);
+    const failures = useRef(0);
+    const requestNumber = useRef(0);
+
+    const lastResponse = useRef(0);
 
     const fetchGame = useCallback(async () => {
+        const requestId = ++requestNumber.current;
         try {
             const res = await fetch(`/api/game/${params.code}`);
             const data = await res.json();
 
+            if (requestId < lastResponse.current) return;
+            lastResponse.current = requestId;
             if (data.success) {
                 setGame(data.game);
                 setError('');
-                setErrorCount(0); // Reset on success
+                failures.current = 0; // Reset on success
             } else {
                 // Only show error after multiple failures
-                setErrorCount(prev => prev + 1);
-                if (errorCount > 2) {
+                failures.current++;
+                if (failures.current >= 3) {
                     setError(data.error || 'Game not found');
                 }
             }
         } catch (err) {
+            if (requestId < lastResponse.current) return;
+            lastResponse.current = requestId;
             // Silent retry for network errors - only show after 3 consecutive failures
-            setErrorCount(prev => prev + 1);
+            failures.current++;
             console.warn('[Game] Fetch error (retry pending):', err);
-            if (errorCount > 2) {
+            if (failures.current >= 3) {
                 setError('Connection lost. Retrying...');
             }
         } finally {
             setLoading(false);
         }
-    }, [params.code, errorCount]);
+    }, [params.code]);
 
     useEffect(() => {
         fetchGame();
@@ -159,7 +167,7 @@ export default function GamePage({ params }: { params: { code: string } }) {
             if (data.success) {
                 setSelectedCard(null);
                 setClue('');
-                fetchGame();
+                await fetchGame();
             } else {
                 alert(data.error || 'Failed to submit');
             }
@@ -183,7 +191,7 @@ export default function GamePage({ params }: { params: { code: string } }) {
             const data = await res.json();
             if (data.success) {
                 setSelectedCard(null);
-                fetchGame();
+                await fetchGame();
             } else {
                 alert(data.error || 'Failed to submit');
             }
@@ -195,7 +203,7 @@ export default function GamePage({ params }: { params: { code: string } }) {
     };
 
     const handleVote = async (cardId: string) => {
-        if (game?.hasVoted) return;
+        if (submitting || game?.hasVoted) return;
         setSubmitting(true);
 
         try {
@@ -206,7 +214,7 @@ export default function GamePage({ params }: { params: { code: string } }) {
             });
             const data = await res.json();
             if (data.success) {
-                fetchGame();
+                await fetchGame();
             } else {
                 alert(data.error || 'Failed to vote');
             }
@@ -224,7 +232,7 @@ export default function GamePage({ params }: { params: { code: string } }) {
             });
             const data = await res.json();
             if (data.success) {
-                fetchGame();
+                await fetchGame();
             }
         } catch (err) {
             console.error(err);
@@ -310,7 +318,7 @@ export default function GamePage({ params }: { params: { code: string } }) {
                 <div className="glass rounded-xl p-4 mb-6">
                     <h2 className="text-sm font-medium text-slate-400 mb-3">Scoreboard</h2>
                     <div className="flex flex-wrap gap-3">
-                        {game.players.sort((a, b) => b.score - a.score).map((player) => (
+                        {[...game.players].sort((a, b) => b.score - a.score).map((player) => (
                             <div
                                 key={player.id}
                                 className={`relative group flex items-center gap-2 px-3 py-2 rounded-lg transition-all cursor-pointer ${player.isStoryteller ? 'bg-primary-500/20 border border-primary-500/30' : 'bg-dream-surface/50 hover:bg-dream-surface/80'
@@ -397,6 +405,7 @@ export default function GamePage({ params }: { params: { code: string } }) {
                         cards={game.submittedCards}
                         onVote={handleVote}
                         hasVoted={game.hasVoted}
+                        submitting={submitting}
                         mySubmittedCardId={game.mySubmittedCardId}
                         isHost={game.hostId === user?.id}
                         onForceNextPhase={async () => {
@@ -669,6 +678,7 @@ function VotingPhase({
     cards,
     onVote,
     hasVoted,
+    submitting,
     mySubmittedCardId,
     isHost,
     onForceNextPhase,
@@ -678,6 +688,7 @@ function VotingPhase({
     cards: Card[];
     onVote: (cardId: string) => void;
     hasVoted: boolean;
+    submitting: boolean;
     mySubmittedCardId?: string;
     isHost: boolean;
     onForceNextPhase: () => void;
@@ -703,7 +714,7 @@ function VotingPhase({
                     </div>
                 )}
                 {isStoryteller ? (
-                    <p className="text-slate-400 text-sm">You are the storyteller. Watch the votes!</p>
+                    <p className="text-slate-400 text-sm">You are the storyteller. Waiting for players to vote.</p>
                 ) : hasVoted ? (
                     <p className="text-green-400 text-sm">✓ Vote submitted. Waiting for others...</p>
                 ) : (
@@ -720,7 +731,7 @@ function VotingPhase({
                 {cards.map((card) => {
                     const isMyCard = card.id === mySubmittedCardId;
                     const canVote = !isStoryteller && !hasVoted && !isMyCard;
-                    const isSelected = selectedVoteId === card.id;
+                    const isSelected = canVote && selectedVoteId === card.id;
 
                     return (
                         <motion.div
@@ -730,7 +741,7 @@ function VotingPhase({
                             className={`relative aspect-[2/3] rounded-xl overflow-hidden transition-all duration-300
                                 ${canVote ? 'cursor-pointer' : ''} 
                                 ${isMyCard ? 'opacity-50 ring-2 ring-yellow-500/30' : ''}
-                                ${isSelected ? 'ring-4 ring-primary-500 scale-105 z-10 shadow-glow-lg' : ''}
+                                ${isSelected ? 'ring-4 ring-primary-500' : ''}
                             `}
                             layoutId={`vote-card-${card.id}`}
                         >
@@ -745,28 +756,11 @@ function VotingPhase({
                             {isSelected && !hasVoted && (
                                 <div className="absolute inset-0 bg-primary-500/20 backdrop-blur-[1px] flex items-center justify-center">
                                     <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center">
-                                        <div className="w-4 h-4 rounded-full bg-white animate-pulse" />
+                                        <div className="w-4 h-4 rounded-full bg-white" />
                                     </div>
                                 </div>
                             )}
 
-                            {/* Vote indicators */}
-                            {card.votes && card.votes.length > 0 && (
-                                <div className="absolute bottom-2 right-2 flex flex-wrap gap-1 justify-end max-w-[80%]">
-                                    {card.votes.map((vote) => (
-                                        <motion.div
-                                            initial={{ scale: 0 }}
-                                            animate={{ scale: 1 }}
-                                            key={vote.playerId}
-                                            className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white shadow-lg border border-white/20"
-                                            style={{ backgroundColor: vote.color }}
-                                            title={vote.username}
-                                        >
-                                            {vote.initial}
-                                        </motion.div>
-                                    ))}
-                                </div>
-                            )}
                         </motion.div>
                     );
                 })}
@@ -782,7 +776,7 @@ function VotingPhase({
                 >
                     <button
                         onClick={() => selectedVoteId && onVote(selectedVoteId)}
-                        disabled={!selectedVoteId}
+                        disabled={!selectedVoteId || submitting}
                         className={`pointer-events-auto btn btn-primary px-8 py-3 text-lg shadow-xl shadow-primary-500/20 min-w-[200px]
                             ${!selectedVoteId ? 'opacity-50 cursor-not-allowed scale-95 grayscale' : 'hover:scale-105 active:scale-95'}
                         `}
@@ -906,7 +900,7 @@ function HandDisplay({
                             variants={cardVariants}
                             onClick={() => onSelect(selectedCard === card.id ? null : card.id)}
                             className={`relative flex-shrink-0 w-28 sm:w-36 aspect-[2/3] rounded-xl overflow-hidden cursor-pointer snap-center
-                ${selectedCard === card.id ? 'ring-4 ring-primary-500 shadow-glow-lg' : ''}
+                ${selectedCard === card.id ? 'ring-4 ring-primary-500' : ''}
               `}
                             layoutId={`card-${card.id}`}
                         >
